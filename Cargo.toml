@@ -1,0 +1,38 @@
+[package]
+name = "peek"
+version = "0.1.0"
+edition = "2024"
+description = "Fast native terminal file viewer and editor for Kitty (Markdown, CSV/TSV, JSON/JSONL/YAML/TOML, Images, Code)"
+readme = "README.md"
+license = "MIT"
+keywords = ["tui", "kitty", "markdown", "csv", "json"]
+categories = ["command-line-utilities"]
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+clap = { version = "4.6", features = ["derive", "cargo"] }
+clap_complete = "4.6"
+crossterm = { version = "0.29", features = ["use-dev-tty"] }
+csv = "1.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff"] }
+notify = "9"
+pulldown-cmark = "0.13"
+ratatui = "0.30"
+ratatui-image = { version = "12", default-features = false, features = ["crossterm"] }
+regex = "1"
+serde = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+serde_yaml_ng = "0.10"
+syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
+toml = { version = "1.2", features = ["preserve_order"] }
+unicode-width = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

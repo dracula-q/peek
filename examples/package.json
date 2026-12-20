@@ -1,0 +1,62 @@
+{
+  "name": "@peek-labs/terminal-suite",
+  "version": "1.4.0",
+  "private": true,
+  "description": "Companion web docs and theme previewer for PEEK terminal viewer",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=9.0.0"
+  },
+  "workspaces": [
+    "apps/docs",
+    "packages/themes",
+    "packages/ansi-preview"
+  ],
+  "scripts": {
+    "dev": "vite --port 5173",
+    "build": "tsc -b && vite build",
+    "test": "vitest run",
+    "lint": "eslint . --max-warnings 0",
+    "check:themes": "node scripts/validate-palettes.mjs"
+  },
+  "dependencies": {
+    "shiki": "^3.2.0",
+    "lucide-react": "^0.475.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2",
+    "vite": "^6.2.1",
+    "vitest": "^3.0.8",
+    "@types/node": "^22.13.5"
+  },
+  "themes": {
+    "default": "kitty",
+    "presets": [
+      {
+        "id": "catppuccin-mocha",
+        "background": "#1e1e2e",
+        "accent": "#89b4fa",
+        "dark": true
+      },
+      {
+        "id": "tokyo-night",
+        "background": "#1a1b26",
+        "accent": "#7aa2f7",
+        "dark": true
+      },
+      {
+        "id": "light",
+        "background": "#fafafc",
+        "accent": "#0969da",
+        "dark": false
+      }
+    ]
+  },
+  "metadata": {
+    "maintainer": "Peek Labs",
+    "license": "MIT",
+    "deprecated": null
+  }
+}

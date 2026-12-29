@@ -120,4 +120,24 @@ impl FileWatcher {
     pub fn watched_dir_count(&self) -> usize {
         self.watched_dirs.len()
     }
+
+    /// Watch an additional file opened after startup (Ctrl-o, links, restore).
+    pub fn add_path(&mut self, path: &Path) {
+        let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if self.watched_files.contains(&canon) {
+            return;
+        }
+        if let Some(parent) = canon.parent() {
+            let dir = parent.to_path_buf();
+            if self.watched_dirs.insert(dir.clone())
+                && let Some(w) = self._watcher.as_mut()
+            {
+                let _ = w.watch(&dir, RecursiveMode::NonRecursive);
+            }
+        }
+        self.watched_files.insert(canon);
+        if self._watcher.is_none() && !self.watched_dirs.is_empty() {
+            // Watcher failed at startup or there were no files; leave poll as no-op.
+        }
+    }
 }

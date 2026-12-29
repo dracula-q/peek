@@ -80,14 +80,32 @@ fn test_cli_parsing_and_completions() {
 
 #[test]
 fn test_format_detection_by_extension_and_sniffing() {
-    assert_eq!(Format::detect(Some(Path::new("README.md")), ""), Format::Markdown);
-    assert_eq!(Format::detect(Some(Path::new("sales.CSV")), ""), Format::Csv);
+    assert_eq!(
+        Format::detect(Some(Path::new("README.md")), ""),
+        Format::Markdown
+    );
+    assert_eq!(
+        Format::detect(Some(Path::new("sales.CSV")), ""),
+        Format::Csv
+    );
     assert_eq!(Format::detect(Some(Path::new("data.tsv")), ""), Format::Tsv);
-    assert_eq!(Format::detect(Some(Path::new("pkg.json")), ""), Format::Json);
-    assert_eq!(Format::detect(Some(Path::new("log.jsonl")), ""), Format::Jsonl);
-    assert_eq!(Format::detect(Some(Path::new("log.ndjson")), ""), Format::Jsonl);
+    assert_eq!(
+        Format::detect(Some(Path::new("pkg.json")), ""),
+        Format::Json
+    );
+    assert_eq!(
+        Format::detect(Some(Path::new("log.jsonl")), ""),
+        Format::Jsonl
+    );
+    assert_eq!(
+        Format::detect(Some(Path::new("log.ndjson")), ""),
+        Format::Jsonl
+    );
     assert_eq!(Format::detect(Some(Path::new("cfg.yml")), ""), Format::Yaml);
-    assert_eq!(Format::detect(Some(Path::new("Cargo.toml")), ""), Format::Toml);
+    assert_eq!(
+        Format::detect(Some(Path::new("Cargo.toml")), ""),
+        Format::Toml
+    );
 
     // Content sniffing without filename (stdin)
     assert_eq!(Format::sniff(r#"{"ok": true, "n": 42}"#), Format::Json);
@@ -115,7 +133,10 @@ fn test_format_detection_by_extension_and_sniffing() {
         Format::sniff("services:\n  api:\n    port: 8080\n"),
         Format::Yaml
     );
-    assert_eq!(Format::sniff("just plain text without structure"), Format::Text);
+    assert_eq!(
+        Format::sniff("just plain text without structure"),
+        Format::Text
+    );
 }
 
 #[test]
@@ -187,7 +208,11 @@ fn hello() -> u32 { 42 }
     });
     assert_eq!(
         table_aligns,
-        Some(vec![TableAlign::Left, TableAlign::Center, TableAlign::Right])
+        Some(vec![
+            TableAlign::Left,
+            TableAlign::Center,
+            TableAlign::Right
+        ])
     );
 }
 
@@ -219,12 +244,7 @@ fn test_markdown_local_image_resolution_and_layout() {
 fn test_markdown_viewer_testbackend_render_and_interactions() {
     let demo_path = examples_dir().join("demo.md");
     let content = std::fs::read_to_string(&demo_path).expect("read examples/demo.md");
-    let mut viewer = MarkdownViewer::new(
-        &content,
-        demo_path.parent(),
-        Picker::halfblocks(),
-        false,
-    );
+    let mut viewer = MarkdownViewer::new(&content, demo_path.parent(), Picker::halfblocks(), false);
     let theme = Theme::catppuccin_mocha();
 
     let mut terminal = Terminal::new(TestBackend::new(120, 36)).unwrap();
@@ -290,10 +310,30 @@ fn test_csv_expression_filter_parser() {
         "product".to_string(),
     ];
     let rows = [
-        vec!["DE".into(), "750.00".into(), "completed".into(), "Keyboard Pro".into()],
-        vec!["US".into(), "250.00".into(), "pending".into(), "USB Cable".into()],
-        vec!["DE".into(), "1500.00".into(), "completed".into(), "4K Monitor".into()],
-        vec!["JP".into(), "600.00".into(), "refunded".into(), "Keyboard Mini".into()],
+        vec![
+            "DE".into(),
+            "750.00".into(),
+            "completed".into(),
+            "Keyboard Pro".into(),
+        ],
+        vec![
+            "US".into(),
+            "250.00".into(),
+            "pending".into(),
+            "USB Cable".into(),
+        ],
+        vec![
+            "DE".into(),
+            "1500.00".into(),
+            "completed".into(),
+            "4K Monitor".into(),
+        ],
+        vec![
+            "JP".into(),
+            "600.00".into(),
+            "refunded".into(),
+            "Keyboard Mini".into(),
+        ],
     ];
 
     let f_gt = RowFilter::parse("amount > 500", &headers).unwrap();
@@ -426,7 +466,10 @@ fn test_large_csv_10k_rows_performance_and_render() {
             _ => "APAC",
         };
         let status = if i % 5 == 0 { "pending" } else { "completed" };
-        csv.push_str(&format!("{i},{region},{:.2},{status}\n", (i % 997) as f64 * 1.5));
+        csv.push_str(&format!(
+            "{i},{region},{:.2},{status}\n",
+            (i % 997) as f64 * 1.5
+        ));
     }
 
     let mut viewer = CsvViewer::new(&csv, false);

@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "name": "peek",
+  "flags": {
+    "theme": "tokyo-night",
+    "watch": true
+  },
+  "tags": ["tui", "rust", "diff"]
+}

@@ -1,0 +1,7 @@
+INFO heartbeat
+INFO heartbeat
+INFO heartbeat
+WARN slow query
+WARN slow query
+ERROR timeout
+INFO recovered

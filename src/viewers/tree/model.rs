@@ -81,8 +81,8 @@ impl TreeData {
         let mut nodes = Vec::new();
         let root = match format {
             Format::Json => {
-                let val: serde_json::Value = serde_json::from_str(content)
-                    .map_err(|e| anyhow!("JSON parse error: {e}"))?;
+                let val: serde_json::Value =
+                    serde_json::from_str(content).map_err(|e| anyhow!("JSON parse error: {e}"))?;
                 insert_json(&mut nodes, None, 0, None, &val)
             }
             Format::Jsonl => {
@@ -120,8 +120,8 @@ impl TreeData {
                 }
             }
             Format::Toml => {
-                let val: toml::Value = toml::from_str(content)
-                    .map_err(|e| anyhow!("TOML parse error: {e}"))?;
+                let val: toml::Value =
+                    toml::from_str(content).map_err(|e| anyhow!("TOML parse error: {e}"))?;
                 insert_toml(&mut nodes, None, 0, None, &val)
             }
             _ => {
@@ -257,13 +257,7 @@ fn insert_yaml(
             let mut children = Vec::with_capacity(map.len());
             for (k, v) in map {
                 let kstr = yaml_key_to_string(k);
-                let cid = insert_yaml(
-                    nodes,
-                    Some(id),
-                    depth + 1,
-                    Some(NodeKey::Field(kstr)),
-                    v,
-                );
+                let cid = insert_yaml(nodes, Some(id), depth + 1, Some(NodeKey::Field(kstr)), v);
                 children.push(cid);
             }
             nodes[id].value = NodeValue::Object(children);
@@ -283,7 +277,9 @@ fn insert_toml(
     val: &toml::Value,
 ) -> usize {
     match val {
-        toml::Value::String(s) => push_node(nodes, parent, depth, key, NodeValue::String(s.clone())),
+        toml::Value::String(s) => {
+            push_node(nodes, parent, depth, key, NodeValue::String(s.clone()))
+        }
         toml::Value::Integer(i) => {
             push_node(nodes, parent, depth, key, NodeValue::Number(i.to_string()))
         }

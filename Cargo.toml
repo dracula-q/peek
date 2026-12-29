@@ -1,16 +1,17 @@
 [package]
 name = "peek"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
-description = "Fast native terminal file viewer and editor for Kitty (Markdown, CSV/TSV, JSON/JSONL/YAML/TOML, Images, Code)"
+description = "Fast native terminal file viewer and editor for local files on Linux (Markdown, CSV/TSV, JSON/JSONL/YAML/TOML, Images, Code)"
 readme = "README.md"
 license = "MIT"
-keywords = ["tui", "kitty", "markdown", "csv", "json"]
+keywords = ["tui", "linux", "markdown", "csv", "json"]
 categories = ["command-line-utilities"]
 
 [dependencies]
 anyhow = "1"
 base64 = "0.22"
+libc = "0.2"
 clap = { version = "4.6", features = ["derive", "cargo"] }
 clap_complete = "4.6"
 crossterm = { version = "0.29", features = ["use-dev-tty"] }
@@ -21,11 +22,17 @@ pulldown-cmark = "0.13"
 ratatui = "0.30"
 ratatui-image = { version = "12", default-features = false, features = ["crossterm"] }
 regex = "1"
-serde = "1"
+serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 serde_yaml_ng = "0.10"
 syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
 toml = { version = "1.2", features = ["preserve_order"] }
+tree-sitter = "0.25"
+tree-sitter-go = "0.25"
+tree-sitter-javascript = "0.25"
+tree-sitter-python = "0.25"
+tree-sitter-rust = "0.24"
+tree-sitter-typescript = "0.23"
 unicode-width = "0.2"
 
 [dev-dependencies]

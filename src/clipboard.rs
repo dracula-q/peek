@@ -7,6 +7,8 @@ use base64::engine::general_purpose::STANDARD;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CopyBackend {
     WlCopy,
+    Xclip,
+    Xsel,
     Osc52,
 }
 
@@ -14,19 +16,62 @@ impl CopyBackend {
     pub fn label(self) -> &'static str {
         match self {
             CopyBackend::WlCopy => "wl-copy",
+            CopyBackend::Xclip => "xclip",
+            CopyBackend::Xsel => "xsel",
             CopyBackend::Osc52 => "OSC 52",
         }
     }
 }
 
-/// Copy text to clipboard using Wayland `wl-copy` first, falling back to OSC 52 escape sequence
-/// (which works in Kitty both locally and over SSH).
+/// Copy text to clipboard using Wayland `wl-copy`, then X11 `xclip`/`xsel`,
+/// falling back to the OSC 52 escape sequence.
 pub fn copy_to_clipboard(text: &str) -> Result<CopyBackend, String> {
     if try_wl_copy(text).is_ok() {
         return Ok(CopyBackend::WlCopy);
     }
+    if try_xclip(text).is_ok() {
+        return Ok(CopyBackend::Xclip);
+    }
+    if try_xsel(text).is_ok() {
+        return Ok(CopyBackend::Xsel);
+    }
     write_osc52(text)?;
     Ok(CopyBackend::Osc52)
+}
+
+fn try_xclip(text: &str) -> Result<(), String> {
+    if std::env::var_os("DISPLAY").is_none() {
+        return Err("DISPLAY not set".into());
+    }
+    pipe_to_clipboard_helper("xclip", &["-selection", "clipboard"], text)
+}
+
+fn try_xsel(text: &str) -> Result<(), String> {
+    if std::env::var_os("DISPLAY").is_none() {
+        return Err("DISPLAY not set".into());
+    }
+    pipe_to_clipboard_helper("xsel", &["--clipboard", "--input"], text)
+}
+
+fn pipe_to_clipboard_helper(bin: &str, args: &[&str], text: &str) -> Result<(), String> {
+    let mut child = Command::new(bin)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(text.as_bytes())
+            .map_err(|e| e.to_string())?;
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{bin} exited with {status}"))
+    }
 }
 
 fn try_wl_copy(text: &str) -> Result<(), String> {
@@ -43,7 +88,9 @@ fn try_wl_copy(text: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
 
     if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+        stdin
+            .write_all(text.as_bytes())
+            .map_err(|e| e.to_string())?;
     }
 
     let status = child.wait().map_err(|e| e.to_string())?;

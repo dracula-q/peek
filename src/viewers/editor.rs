@@ -21,13 +21,8 @@ struct EditorSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditorOutcome {
     Continue,
-    Save {
-        content: String,
-        exit_after: bool,
-    },
-    Exit {
-        discarded: bool,
-    },
+    Save { content: String, exit_after: bool },
+    Exit { discarded: bool },
 }
 
 type HighlightCache = (bool, ratatui::style::Color, u64, Vec<Vec<(Style, String)>>);
@@ -46,6 +41,10 @@ pub struct InlineEditor {
     undo_stack: Vec<EditorSnapshot>,
     hl_cache: Option<HighlightCache>,
     last_area: Rect,
+    wrap: bool,
+    select_anchor: Option<(usize, usize)>,
+    select_end: Option<(usize, usize)>,
+    selecting: bool,
 }
 
 impl InlineEditor {
@@ -78,7 +77,42 @@ impl InlineEditor {
             undo_stack: Vec::new(),
             hl_cache: None,
             last_area: Rect::default(),
+            wrap: false,
+            select_anchor: None,
+            select_end: None,
+            selecting: false,
         }
+    }
+
+    pub fn set_wrap(&mut self, wrap: bool) {
+        self.wrap = wrap;
+        if wrap {
+            self.scroll_x = 0;
+        }
+    }
+
+    pub fn selection_text(&self) -> Option<String> {
+        let a = self.select_anchor?;
+        let b = self.select_end?;
+        let (start, end) = if a <= b { (a, b) } else { (b, a) };
+        if start == end {
+            return None;
+        }
+        let mut out = String::new();
+        for row in start.0..=end.0 {
+            let line = self.lines.get(row)?;
+            let s = if row == start.0 { start.1 } else { 0 };
+            let e = if row == end.0 {
+                end.1
+            } else {
+                line.chars().count()
+            };
+            if row > start.0 {
+                out.push('\n');
+            }
+            out.extend(line.chars().skip(s).take(e.saturating_sub(s)));
+        }
+        if out.is_empty() { None } else { Some(out) }
     }
 
     pub fn text(&self) -> String {
@@ -137,8 +171,14 @@ impl InlineEditor {
             self.scroll_y = self.cursor_row + 1 - vh;
         }
 
+        if self.wrap {
+            self.scroll_x = 0;
+            return;
+        }
         let gutter_w = self.lines.len().max(1).to_string().len().max(3) + 3;
-        let text_w = (self.last_area.width as usize).saturating_sub(gutter_w).max(8);
+        let text_w = (self.last_area.width as usize)
+            .saturating_sub(gutter_w)
+            .max(8);
         let disp_col = self.cursor_display_col();
         if disp_col < self.scroll_x {
             self.scroll_x = disp_col;
@@ -409,33 +449,50 @@ impl InlineEditor {
                 if mouse.row >= self.last_area.y
                     && mouse.row < self.last_area.y + self.last_area.height =>
             {
-                let row = (self.scroll_y + (mouse.row - self.last_area.y) as usize)
-                    .min(self.lines.len().saturating_sub(1));
+                let (row, col) = self.mouse_pos(mouse.column, mouse.row);
                 self.cursor_row = row;
-                let gutter_w = self.lines.len().max(1).to_string().len().max(3) + 3;
-                let click_disp = (mouse.column.saturating_sub(self.last_area.x) as usize)
-                    .saturating_sub(gutter_w)
-                    + self.scroll_x;
-                if let Some(line) = self.lines.get(row) {
-                    let mut col = 0usize;
-                    let mut disp = 0usize;
-                    for ch in line.chars() {
-                        let cw = if ch == '\t' {
-                            4
-                        } else {
-                            ch.width().unwrap_or(0)
-                        };
-                        if disp + cw > click_disp {
-                            break;
-                        }
-                        disp += cw;
-                        col += 1;
-                    }
-                    self.cursor_col = col;
-                }
+                self.cursor_col = col;
+                self.select_anchor = Some((row, col));
+                self.select_end = Some((row, col));
+                self.selecting = true;
+            }
+            MouseEventKind::Drag(_) if self.selecting => {
+                let (row, col) = self.mouse_pos(mouse.column, mouse.row);
+                self.cursor_row = row;
+                self.cursor_col = col;
+                self.select_end = Some((row, col));
+            }
+            MouseEventKind::Up(_) => {
+                self.selecting = false;
             }
             _ => {}
         }
+    }
+
+    fn mouse_pos(&self, column: u16, row: u16) -> (usize, usize) {
+        let r = (self.scroll_y + (row.saturating_sub(self.last_area.y) as usize))
+            .min(self.lines.len().saturating_sub(1));
+        let gutter_w = self.lines.len().max(1).to_string().len().max(3) + 3;
+        let click_disp = (column.saturating_sub(self.last_area.x) as usize)
+            .saturating_sub(gutter_w)
+            + self.scroll_x;
+        let mut col = 0usize;
+        if let Some(line) = self.lines.get(r) {
+            let mut disp = 0usize;
+            for ch in line.chars() {
+                let cw = if ch == '\t' {
+                    4
+                } else {
+                    ch.width().unwrap_or(0)
+                };
+                if disp + cw > click_disp {
+                    break;
+                }
+                disp += cw;
+                col += 1;
+            }
+        }
+        (r, col)
     }
 
     pub fn render(&mut self, frame: &mut Frame, area: Rect, theme: &Theme, file_backed: bool) {
@@ -482,10 +539,17 @@ impl InlineEditor {
                     state_badge,
                     Style::default()
                         .fg(theme.selection_fg)
-                        .bg(if self.dirty { theme.warning } else { theme.success })
+                        .bg(if self.dirty {
+                            theme.warning
+                        } else {
+                            theme.success
+                        })
                         .add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(save_hint, Style::default().fg(theme.muted).bg(theme.surface)),
+                Span::styled(
+                    save_hint,
+                    Style::default().fg(theme.muted).bg(theme.surface),
+                ),
             ])
         };
         frame.render_widget(
@@ -542,10 +606,7 @@ impl InlineEditor {
                                 .add_modifier(Modifier::BOLD),
                         ));
                     } else {
-                        spans.push(Span::styled(
-                            s,
-                            Style::default().fg(theme.fg).bg(row_bg),
-                        ));
+                        spans.push(Span::styled(s, Style::default().fg(theme.fg).bg(row_bg)));
                     }
                 }
                 if !cursor_drawn {
@@ -554,6 +615,39 @@ impl InlineEditor {
                         Style::default().fg(theme.selection_fg).bg(theme.accent),
                     ));
                 }
+            } else if self.wrap {
+                let line = self.lines.get(row_idx).map(String::as_str).unwrap_or("");
+                let gutter_w = gutter_digits + 3;
+                let text_w = (edit_area.width as usize).saturating_sub(gutter_w).max(8);
+                let mut piece = String::new();
+                let mut cols = 0usize;
+                for ch in line.chars() {
+                    let s = if ch == '\t' { "    " } else { "" };
+                    let shown = if ch == '\t' { s } else { "" };
+                    let _ = shown;
+                    let cw = if ch == '\t' {
+                        4
+                    } else {
+                        ch.width().unwrap_or(0)
+                    };
+                    if cols + cw > text_w && !piece.is_empty() {
+                        spans.push(Span::styled(
+                            std::mem::take(&mut piece),
+                            Style::default().fg(theme.fg).bg(row_bg),
+                        ));
+                        break;
+                    }
+                    if ch == '\t' {
+                        piece.push_str("    ");
+                    } else {
+                        piece.push(ch);
+                    }
+                    cols += cw;
+                }
+                spans.push(Span::styled(
+                    piece,
+                    Style::default().fg(theme.fg).bg(row_bg),
+                ));
             } else if let Some(hl) = hl_lines.get(row_idx) {
                 let mut skipped = 0usize;
                 for (st, txt) in hl {

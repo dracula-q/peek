@@ -87,7 +87,10 @@ fn test_standalone_image_viewer_file_and_stdin_and_zoom() {
     terminal
         .draw(|f| bad.render(f, f.area(), &Theme::kitty()))
         .expect("render bad img");
-    assert!(buf_str(&terminal).contains("Failed to decode") || buf_str(&terminal).contains("Unrecognized"));
+    assert!(
+        buf_str(&terminal).contains("Failed to decode")
+            || buf_str(&terminal).contains("Unrecognized")
+    );
 }
 
 // ============================================================================
@@ -144,7 +147,9 @@ fn test_universal_code_language_detection_and_render() {
     assert!(screen.contains("main.rs [RUST]"));
     assert!(screen.contains("TerminalGuard"));
     app.handle_key(ctrl('d'));
-    terminal.draw(|f| app.render(f)).expect("render after scroll");
+    terminal
+        .draw(|f| app.render(f))
+        .expect("render after scroll");
     assert!(buf_str(&terminal).contains("fn main()"));
 }
 
@@ -188,7 +193,9 @@ fn test_inline_editor_cyrillic_undo_save_and_viewer_sync() {
     // First Esc with unsaved changes should prompt instead of discarding!
     app.handle_key(key(KeyCode::Esc));
     assert!(app.active_tab().expect("tab").is_editing());
-    terminal.draw(|f| app.render(f)).expect("render discard prompt");
+    terminal
+        .draw(|f| app.render(f))
+        .expect("render discard prompt");
     assert!(buf_str(&terminal).contains("UNSAVED CHANGES"));
 
     // Save & Exit with Ctrl-x -> writes to disk AND updates JSON TreeViewer!
@@ -196,9 +203,14 @@ fn test_inline_editor_cyrillic_undo_save_and_viewer_sync() {
     assert!(!app.active_tab().expect("tab").is_editing());
 
     let saved = std::fs::read_to_string(&json_path).expect("read saved");
-    assert!(saved.contains("Привет"), "expected saved file to contain Привет, got: {saved}");
+    assert!(
+        saved.contains("Привет"),
+        "expected saved file to contain Привет, got: {saved}"
+    );
 
-    terminal.draw(|f| app.render(f)).expect("render updated json tree");
+    terminal
+        .draw(|f| app.render(f))
+        .expect("render updated json tree");
     assert!(buf_str(&terminal).contains("Привет"));
 }
 
@@ -214,7 +226,10 @@ fn test_inline_editor_discard_and_external_editor_request_and_tiny_sizes() {
 
     // Move down and press 'e' -> queues external $EDITOR request with exact line
     app.handle_key(key(KeyCode::Char('e')));
-    let req = app.pending_external_edit.take().expect("external edit request");
+    let req = app
+        .pending_external_edit
+        .take()
+        .expect("external edit request");
     assert_eq!(req.path, md_path);
     assert_eq!(req.line, 1);
 

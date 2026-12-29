@@ -8,6 +8,8 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
+use crate::data::transform::SourceFormat;
+use crate::data::viewers::TransformPanel;
 use crate::format::Format;
 use crate::theme::Theme;
 use crate::viewers::ViewerAction;
@@ -40,6 +42,8 @@ pub struct TreeViewer {
     pub search_query: String,
     search_matches: Vec<usize>, // node_ids across entire tree
     current_match: Option<usize>,
+    source: String,
+    transform: Option<TransformPanel>,
 }
 
 impl TreeViewer {
@@ -61,12 +65,16 @@ impl TreeViewer {
             search_query: String::new(),
             search_matches: Vec::new(),
             current_match: None,
+            source: content.to_string(),
+            transform: None,
         };
         viewer.load_tree(content, true, None);
         viewer
     }
 
     pub fn reload(&mut self, content: &str) {
+        self.source = content.to_string();
+        self.transform = None;
         self.raw_viewer.reload(content);
         let prev_path = self.selected_jsonpath();
         let had_parse_error = self.parse_error.is_some();
@@ -140,7 +148,9 @@ impl TreeViewer {
     }
 
     pub fn is_capturing_input(&self) -> bool {
-        if self.raw_mode {
+        if self.transform.is_some() {
+            true
+        } else if self.raw_mode {
             self.raw_viewer.is_capturing_input()
         } else {
             self.search_mode
@@ -319,6 +329,15 @@ impl TreeViewer {
     }
 
     pub fn handle_key(&mut self, key: KeyEvent, theme: &Theme) -> ViewerAction {
+        if let Some(panel) = self.transform.as_mut() {
+            let action = panel.handle_key(key);
+            if TransformPanel::wants_close(&action) {
+                self.transform = None;
+                return ViewerAction::None;
+            }
+            return action;
+        }
+
         // Raw/Tree toggle works unless actively typing in a search box
         if !self.is_capturing_input()
             && key.code == KeyCode::Char('r')
@@ -417,7 +436,8 @@ impl TreeViewer {
                             self.expanded[id] = true;
                             self.rebuild_visible();
                         } else if !node.value.children().is_empty() {
-                            self.selected = (self.selected + 1).min(self.visible.len().saturating_sub(1));
+                            self.selected =
+                                (self.selected + 1).min(self.visible.len().saturating_sub(1));
                             self.ensure_selected_visible();
                         }
                     } else {
@@ -472,6 +492,16 @@ impl TreeViewer {
                         label: format!("value at {jp}"),
                         text: pretty,
                     };
+                }
+            }
+            (KeyCode::Char('t'), KeyModifiers::NONE) => {
+                if let Some(src) = SourceFormat::from_peek(self.format, false) {
+                    self.transform = Some(TransformPanel::open(
+                        self.source.clone(),
+                        src,
+                        format!("document.{}", self.format.syntax_extension()),
+                        std::env::current_dir().ok(),
+                    ));
                 }
             }
             (KeyCode::Char('/'), KeyModifiers::NONE) => {
@@ -566,6 +596,9 @@ impl TreeViewer {
 
         if self.raw_mode {
             self.raw_viewer.render(frame, area, theme);
+            if let Some(panel) = &self.transform {
+                panel.render(frame, area, theme);
+            }
             return;
         }
 
@@ -611,7 +644,10 @@ impl TreeViewer {
                 Style::default().fg(theme.muted).bg(theme.surface),
             ),
         ]);
-        frame.render_widget(Paragraph::new(path_line).style(theme.surface_style()), path_area);
+        frame.render_widget(
+            Paragraph::new(path_line).style(theme.surface_style()),
+            path_area,
+        );
 
         // 2. Tree viewport
         let Some(tree) = &self.tree else {
@@ -652,7 +688,11 @@ impl TreeViewer {
             spans.push(Span::styled(
                 if is_selected { "▸ " } else { "  " },
                 Style::default()
-                    .fg(if is_selected { theme.accent } else { theme.muted })
+                    .fg(if is_selected {
+                        theme.accent
+                    } else {
+                        theme.muted
+                    })
                     .bg(row_bg),
             ));
 
@@ -692,12 +732,19 @@ impl TreeViewer {
                         Style::default().fg(fg).bg(bg).add_modifier(Modifier::BOLD)
                     } else {
                         Style::default()
-                            .fg(if is_selected { theme.selection_fg } else { theme.key })
+                            .fg(if is_selected {
+                                theme.selection_fg
+                            } else {
+                                theme.key
+                            })
                             .bg(row_bg)
                             .add_modifier(Modifier::BOLD)
                     };
                     spans.push(Span::styled(k.clone(), st));
-                    spans.push(Span::styled(": ", Style::default().fg(theme.muted).bg(row_bg)));
+                    spans.push(Span::styled(
+                        ": ",
+                        Style::default().fg(theme.muted).bg(row_bg),
+                    ));
                 }
                 Some(NodeKey::Index(i)) => {
                     spans.push(Span::styled(
@@ -836,9 +883,16 @@ impl TreeViewer {
                     format!("{}█", self.search_query),
                     Style::default().fg(theme.fg).bg(theme.surface),
                 ),
-                Span::styled(count_info, Style::default().fg(theme.muted).bg(theme.surface)),
+                Span::styled(
+                    count_info,
+                    Style::default().fg(theme.muted).bg(theme.surface),
+                ),
             ]);
             frame.render_widget(Paragraph::new(bar).style(theme.surface_style()), sa);
+        }
+
+        if let Some(panel) = &self.transform {
+            panel.render(frame, area, theme);
         }
     }
 
@@ -872,12 +926,22 @@ impl TreeViewer {
         vec![
             ("j / k, ↑ / ↓", "Move selection down / up"),
             ("Enter / Space", "Toggle fold on selected object/array"),
-            ("l / h, → / ←", "Expand or step in / collapse or go to parent"),
+            (
+                "l / h, → / ←",
+                "Expand or step in / collapse or go to parent",
+            ),
             ("E / C", "Expand all / collapse all"),
             ("1 .. 9", "Fold tree to depth level 1..9"),
             ("p / y", "Copy JSONPath / pretty-printed value or subtree"),
-            ("/, n / N", "Deep search keys & values (auto-expands branches)"),
+            (
+                "/, n / N",
+                "Deep search keys & values (auto-expands branches)",
+            ),
             ("r", "Toggle Tree view / Raw syntax-highlighted source"),
+            (
+                "t",
+                "Transform JSON/YAML/TOML/CSV with preview, copy, save-as",
+            ),
         ]
     }
 }

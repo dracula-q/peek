@@ -1,0 +1,8 @@
+2026-12-29T10:00:01Z INFO  server started
+2026-12-29T10:00:02Z DEBUG listening on 127.0.0.1:8080
+2026-12-29T10:00:03Z WARN  cache miss key=user:17
+2026-12-29T10:00:04Z ERROR failed to open config
+2026-12-29T10:00:05Z INFO  retrying
+2026-12-29T10:00:06Z INFO  retrying
+2026-12-29T10:00:07Z INFO  retrying
+2026-12-29T10:00:08Z FATAL worker exited

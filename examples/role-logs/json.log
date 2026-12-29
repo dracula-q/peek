@@ -1,0 +1,4 @@
+{"ts":"2026-12-29T10:00:01Z","level":"info","msg":"boot","pid":11}
+plain text before {"level":"warn","msg":"disk almost full","pct":91}
+{"level":"error","msg":"query failed","code":500}
+not json at all

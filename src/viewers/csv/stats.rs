@@ -54,10 +54,8 @@ where
         }
     }
 
-    let mut top_vec: Vec<(String, usize)> = freq
-        .into_iter()
-        .map(|(k, c)| (k.to_string(), c))
-        .collect();
+    let mut top_vec: Vec<(String, usize)> =
+        freq.into_iter().map(|(k, c)| (k.to_string(), c)).collect();
     top_vec.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     top_vec.truncate(5);
 
@@ -129,7 +127,8 @@ fn compute_numeric_stats(mut nums: Vec<f64>) -> NumericStats {
             if b.2 == 0 {
                 ' '
             } else {
-                let idx = ((b.2 * (SPARK_CHARS.len() - 1)) as f64 / max_bin as f64).round() as usize;
+                let idx =
+                    ((b.2 * (SPARK_CHARS.len() - 1)) as f64 / max_bin as f64).round() as usize;
                 SPARK_CHARS[idx.min(SPARK_CHARS.len() - 1)]
             }
         })

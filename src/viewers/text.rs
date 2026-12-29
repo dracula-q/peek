@@ -7,6 +7,7 @@ use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
 
 use crate::highlight::highlight_code;
+use crate::host::{GutterMark, GutterMarkKind};
 use crate::theme::Theme;
 
 use super::ViewerAction;
@@ -28,6 +29,12 @@ pub struct TextViewer {
     pub search_query: String,
     matches: Vec<(usize, usize, usize)>, // (line_idx, byte_start, byte_len)
     current_match: Option<usize>,
+    wrap: bool,
+    marks: Vec<GutterMark>,
+    last_area: Rect,
+    select_anchor: Option<(usize, usize)>,
+    select_end: Option<(usize, usize)>,
+    selecting: bool,
 }
 
 impl TextViewer {
@@ -60,7 +67,87 @@ impl TextViewer {
             search_query: String::new(),
             matches: Vec::new(),
             current_match: None,
+            wrap: false,
+            marks: Vec::new(),
+            last_area: Rect::default(),
+            select_anchor: None,
+            select_end: None,
+            selecting: false,
         }
+    }
+
+    pub fn set_wrap(&mut self, wrap: bool) {
+        self.wrap = wrap;
+        if wrap {
+            self.scroll_x = 0;
+        }
+    }
+
+    pub fn wrap_enabled(&self) -> bool {
+        self.wrap
+    }
+
+    pub fn set_marks(&mut self, marks: Vec<GutterMark>) {
+        self.marks = marks;
+    }
+
+    pub fn goto_line(&mut self, line_1based: usize) {
+        let max_line = self.lines.len().saturating_sub(1);
+        self.cursor_line = line_1based.saturating_sub(1).min(max_line);
+        self.ensure_cursor_visible();
+    }
+
+    pub fn selection_text(&self) -> Option<String> {
+        let (a, b) = self.normalized_selection()?;
+        if a == b {
+            return None;
+        }
+        let mut out = String::new();
+        for line_idx in a.0..=b.0 {
+            let line = self.lines.get(line_idx)?;
+            let start = if line_idx == a.0 { a.1 } else { 0 };
+            let end = if line_idx == b.0 {
+                b.1
+            } else {
+                line.chars().count()
+            };
+            let slice: String = line
+                .chars()
+                .skip(start)
+                .take(end.saturating_sub(start))
+                .collect();
+            if line_idx > a.0 {
+                out.push('\n');
+            }
+            out.push_str(&slice);
+        }
+        if out.is_empty() { None } else { Some(out) }
+    }
+
+    fn normalized_selection(&self) -> Option<((usize, usize), (usize, usize))> {
+        let a = self.select_anchor?;
+        let b = self.select_end?;
+        if a <= b { Some((a, b)) } else { Some((b, a)) }
+    }
+
+    fn pos_from_mouse(&self, mouse_col: u16, mouse_row: u16, area: Rect) -> (usize, usize) {
+        let row = self.scroll_y + mouse_row.saturating_sub(area.y) as usize;
+        let row = row.min(self.lines.len().saturating_sub(1));
+        let gutter = self.lines.len().max(1).to_string().len().max(3) + 3;
+        let col_disp =
+            (mouse_col.saturating_sub(area.x) as usize).saturating_sub(gutter) + self.scroll_x;
+        let line = self.lines.get(row).map(String::as_str).unwrap_or("");
+        let mut disp = 0usize;
+        let mut col = 0usize;
+        for ch in line.chars() {
+            let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+            if disp + w > col_disp {
+                break;
+            }
+            disp += w;
+            col += 1;
+        }
+        (row, col)
     }
 
     pub fn lang_badge(&self) -> &str {
@@ -194,7 +281,10 @@ impl TextViewer {
                 self.scroll_x = width.saturating_sub(40);
             }
             (KeyCode::Char('d'), KeyModifiers::CONTROL) | (KeyCode::PageDown, _) => {
-                let max_scroll = self.lines.len().saturating_sub(self.last_viewport_height.max(1));
+                let max_scroll = self
+                    .lines
+                    .len()
+                    .saturating_sub(self.last_viewport_height.max(1));
                 self.cursor_line = (self.cursor_line + half).min(max_line);
                 self.scroll_y = (self.scroll_y + half).min(max_scroll);
             }
@@ -208,7 +298,8 @@ impl TextViewer {
             }
             (KeyCode::Char('G'), _) => {
                 self.cursor_line = max_line;
-                self.scroll_y = max_line.saturating_sub(self.last_viewport_height.saturating_sub(1));
+                self.scroll_y =
+                    max_line.saturating_sub(self.last_viewport_height.saturating_sub(1));
             }
             (KeyCode::Char('/'), KeyModifiers::NONE) => {
                 self.search_mode = true;
@@ -234,6 +325,12 @@ impl TextViewer {
                 }
             }
             (KeyCode::Char('y'), KeyModifiers::NONE) => {
+                if let Some(sel) = self.selection_text() {
+                    return ViewerAction::Copy {
+                        label: "selection".to_string(),
+                        text: sel,
+                    };
+                }
                 if let Some(line) = self.lines.get(self.cursor_line) {
                     return ViewerAction::Copy {
                         label: format!("line {}", self.cursor_line + 1),
@@ -261,7 +358,10 @@ impl TextViewer {
         let max_line = self.lines.len().saturating_sub(1);
         match mouse.kind {
             MouseEventKind::ScrollDown => {
-                let max_scroll = self.lines.len().saturating_sub(self.last_viewport_height.max(1));
+                let max_scroll = self
+                    .lines
+                    .len()
+                    .saturating_sub(self.last_viewport_height.max(1));
                 self.scroll_y = (self.scroll_y + 3).min(max_scroll);
                 if self.cursor_line < self.scroll_y {
                     self.cursor_line = self.scroll_y;
@@ -269,17 +369,33 @@ impl TextViewer {
             }
             MouseEventKind::ScrollUp => {
                 self.scroll_y = self.scroll_y.saturating_sub(3);
-                let bottom = (self.scroll_y + self.last_viewport_height.saturating_sub(1)).min(max_line);
+                let bottom =
+                    (self.scroll_y + self.last_viewport_height.saturating_sub(1)).min(max_line);
                 if self.cursor_line > bottom {
                     self.cursor_line = bottom;
                 }
             }
-            MouseEventKind::Down(_)
-                if mouse.row >= area.y && mouse.row < area.y + area.height =>
-            {
-                let clicked = self.scroll_y + (mouse.row - area.y) as usize;
-                if clicked <= max_line {
-                    self.cursor_line = clicked;
+            MouseEventKind::Down(_) if mouse.row >= area.y && mouse.row < area.y + area.height => {
+                let pos = self.pos_from_mouse(mouse.column, mouse.row, area);
+                if pos.0 <= max_line {
+                    self.cursor_line = pos.0;
+                    self.select_anchor = Some(pos);
+                    self.select_end = Some(pos);
+                    self.selecting = true;
+                }
+            }
+            MouseEventKind::Drag(_) if self.selecting => {
+                let pos = self.pos_from_mouse(mouse.column, mouse.row, area);
+                self.select_end = Some(pos);
+                self.cursor_line = pos.0.min(max_line);
+            }
+            MouseEventKind::Up(_) if self.selecting => {
+                self.selecting = false;
+                if let Some(sel) = self.selection_text() {
+                    return ViewerAction::Copy {
+                        label: "selection".to_string(),
+                        text: sel,
+                    };
                 }
             }
             _ => {}
@@ -312,11 +428,15 @@ impl TextViewer {
         };
 
         self.last_viewport_height = content_area.height as usize;
+        self.last_area = content_area;
         self.ensure_highlighted(theme);
 
         let total_lines = self.lines.len().max(1);
         let gutter_digits = total_lines.to_string().len().max(3);
-        let active_match = self.current_match.and_then(|i| self.matches.get(i)).copied();
+        let active_match = self
+            .current_match
+            .and_then(|i| self.matches.get(i))
+            .copied();
 
         let hl_lines = self
             .highlighted_cache
@@ -327,20 +447,70 @@ impl TextViewer {
         let mut render_lines = Vec::with_capacity(content_area.height as usize);
         let end = (self.scroll_y + content_area.height as usize).min(self.lines.len());
 
+        let text_width = (content_area.width as usize)
+            .saturating_sub(gutter_digits + 3)
+            .max(8);
+        let selection = self.normalized_selection();
+
         for idx in self.scroll_y..end {
+            if render_lines.len() >= content_area.height as usize {
+                break;
+            }
             let is_cursor = idx == self.cursor_line;
-            let row_bg = if is_cursor { theme.surface_alt } else { theme.bg };
+            let row_bg = if is_cursor {
+                theme.surface_alt
+            } else {
+                theme.bg
+            };
+            let mark = self.marks.iter().find(|m| m.line == idx + 1);
+            let gutter_ch = match mark.map(|m| m.kind) {
+                Some(GutterMarkKind::Added) => '+',
+                Some(GutterMarkKind::Removed) => '-',
+                Some(GutterMarkKind::Changed) => '~',
+                Some(GutterMarkKind::Info) => '•',
+                None => '│',
+            };
             let mut spans = Vec::new();
             spans.push(Span::styled(
-                format!("{:>width$} │ ", idx + 1, width = gutter_digits),
+                format!("{:>width$} {gutter_ch} ", idx + 1, width = gutter_digits),
                 Style::default()
                     .fg(if is_cursor { theme.accent } else { theme.muted })
                     .bg(row_bg),
             ));
 
+            let raw_line = &self.lines[idx];
+            if self.wrap {
+                let wrapped = wrap_display(raw_line, text_width);
+                for (widx, piece) in wrapped.iter().enumerate() {
+                    if widx > 0 {
+                        if render_lines.len() >= content_area.height as usize {
+                            break;
+                        }
+                        render_lines
+                            .push(Line::from(spans.clone()).style(Style::default().bg(row_bg)));
+                        spans = vec![Span::styled(
+                            format!("{:>width$} {gutter_ch} ", "", width = gutter_digits),
+                            Style::default().fg(theme.muted).bg(row_bg),
+                        )];
+                    }
+                    let selected = selection.is_some_and(|(a, b)| idx >= a.0 && idx <= b.0);
+                    let style = if selected {
+                        theme.selection_style()
+                    } else {
+                        Style::default().fg(theme.fg).bg(row_bg)
+                    };
+                    spans.push(Span::styled(piece.clone(), style));
+                    if widx + 1 == wrapped.len() {
+                        render_lines
+                            .push(Line::from(spans.clone()).style(Style::default().bg(row_bg)));
+                    }
+                }
+                continue;
+            }
+
             if !self.search_query.is_empty() {
-                let raw_line = &self.lines[idx];
-                let (sliced, byte_offset) = slice_by_display_col_with_offset(raw_line, self.scroll_x);
+                let (sliced, byte_offset) =
+                    slice_by_display_col_with_offset(raw_line, self.scroll_x);
                 let adjusted_active = active_match.and_then(|(l, start, len)| {
                     if l == idx && start >= byte_offset {
                         Some((l, start - byte_offset, len))
@@ -377,7 +547,10 @@ impl TextViewer {
             render_lines.push(Line::from(spans).style(Style::default().bg(row_bg)));
         }
 
-        frame.render_widget(Paragraph::new(render_lines).style(theme.base_style()), content_area);
+        frame.render_widget(
+            Paragraph::new(render_lines).style(theme.base_style()),
+            content_area,
+        );
 
         if let Some(sa) = search_area {
             let count_info = if self.search_query.is_empty() {
@@ -403,7 +576,10 @@ impl TextViewer {
                     format!("{}█", self.search_query),
                     Style::default().fg(theme.fg).bg(theme.surface),
                 ),
-                Span::styled(count_info, Style::default().fg(theme.muted).bg(theme.surface)),
+                Span::styled(
+                    count_info,
+                    Style::default().fg(theme.muted).bg(theme.surface),
+                ),
             ]);
             frame.render_widget(Paragraph::new(bar).style(theme.surface_style()), sa);
         }
@@ -436,8 +612,33 @@ impl TextViewer {
             ("g / G", "Top / bottom of file"),
             ("/, n / N", "Search, next / previous match"),
             ("y / Y", "Copy current line / entire file"),
+            ("Mouse drag", "Select text and copy on release"),
+            ("Alt-z", "Word wrap is toggled by the host"),
         ]
     }
+}
+
+fn wrap_display(line: &str, width: usize) -> Vec<String> {
+    if width == 0 {
+        return vec![line.to_string()];
+    }
+    if line.is_empty() {
+        return vec![String::new()];
+    }
+    let mut rows = Vec::new();
+    let mut cur = String::new();
+    let mut cols = 0usize;
+    for ch in line.chars() {
+        let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if cols + w > width && !cur.is_empty() {
+            rows.push(std::mem::take(&mut cur));
+            cols = 0;
+        }
+        cur.push(ch);
+        cols += w;
+    }
+    rows.push(cur);
+    rows
 }
 
 pub fn slice_by_display_col(s: &str, col_offset: usize) -> &str {

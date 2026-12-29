@@ -41,7 +41,16 @@ fn buf_str(terminal: &Terminal<TestBackend>) -> String {
 
 #[test]
 fn test_tiny_and_extreme_terminal_sizes_never_panic() {
-    let sizes = [(1, 1), (5, 2), (12, 4), (20, 6), (25, 7), (35, 10), (80, 24), (220, 50)];
+    let sizes = [
+        (1, 1),
+        (5, 2),
+        (12, 4),
+        (20, 6),
+        (25, 7),
+        (35, 10),
+        (80, 24),
+        (220, 50),
+    ];
     let theme = Theme::catppuccin_mocha();
 
     for (w, h) in sizes {
@@ -121,20 +130,27 @@ fn test_utf8_case_folding_cyrillic_emoji_search_never_panics() {
 
     for text in tricky_strings {
         for q in ["i", "k", "привет", "rust", "🚀", "ß", "hello", ""] {
-            let spans = highlight_search_in_line(text, q, 0, Some((0, 0, q.len())), Style::default(), &theme);
+            let spans = highlight_search_in_line(
+                text,
+                q,
+                0,
+                Some((0, 0, q.len())),
+                Style::default(),
+                &theme,
+            );
             assert!(!spans.is_empty() || text.is_empty());
 
-            let line = Line::from(vec![
-                Span::raw("    "),
-                Span::raw(text.to_string()),
-            ]);
+            let line = Line::from(vec![Span::raw("    "), Span::raw(text.to_string())]);
             let hl = highlight_line_in_place(&line, q, true, &theme);
             assert!(!hl.spans.is_empty());
         }
     }
 
     // TextViewer search with horizontal scroll on Cyrillic text
-    let mut tv = TextViewer::new("Очень длинная русская строка с ключом Привет в конце 🚀", "txt");
+    let mut tv = TextViewer::new(
+        "Очень длинная русская строка с ключом Привет в конце 🚀",
+        "txt",
+    );
     let _ = tv.handle_key(key(KeyCode::Char('l')), &theme);
     let _ = tv.handle_key(key(KeyCode::Char('l')), &theme);
     let _ = tv.handle_key(key(KeyCode::Char('/')), &theme);
@@ -143,7 +159,9 @@ fn test_utf8_case_folding_cyrillic_emoji_search_never_panics() {
     }
     let _ = tv.handle_key(key(KeyCode::Enter), &theme);
     let mut terminal = Terminal::new(TestBackend::new(60, 10)).expect("backend");
-    terminal.draw(|f| tv.render(f, f.area(), &theme)).expect("render tv");
+    terminal
+        .draw(|f| tv.render(f, f.area(), &theme))
+        .expect("render tv");
 }
 
 #[test]
@@ -262,7 +280,10 @@ fn main() {
             _ => None,
         })
         .expect("list item");
-    assert!(list_text.contains('\n'), "loose list item should keep paragraph break");
+    assert!(
+        list_text.contains('\n'),
+        "loose list item should keep paragraph break"
+    );
 
     // Render with corrupt PNG -> graceful fallback box, zero panic
     let mut viewer = MarkdownViewer::new(md, Some(tmp.path()), Picker::halfblocks(), false);
@@ -274,7 +295,10 @@ fn main() {
     let rendered = buf_str(&terminal);
     assert!(rendered.contains("Заголовок"));
     assert!(rendered.contains("Corrupt"));
-    assert!(!rendered.contains('\t'), "tabs in code blocks should be expanded to spaces");
+    assert!(
+        !rendered.contains('\t'),
+        "tabs in code blocks should be expanded to spaces"
+    );
 }
 
 #[test]
@@ -288,12 +312,16 @@ fn test_markdown_scrolled_toc_mouse_click() {
     let mut terminal = Terminal::new(TestBackend::new(100, 14)).expect("backend");
 
     // Focus ToC and scroll down past viewport height (12 inner rows)
-    terminal.draw(|f| viewer.render(f, f.area(), &theme)).expect("draw");
+    terminal
+        .draw(|f| viewer.render(f, f.area(), &theme))
+        .expect("draw");
     let _ = viewer.handle_key(key(KeyCode::Tab), &theme);
     for _ in 0..20 {
         let _ = viewer.handle_key(key(KeyCode::Char('j')), &theme);
     }
-    terminal.draw(|f| viewer.render(f, f.area(), &theme)).expect("draw scrolled toc");
+    terminal
+        .draw(|f| viewer.render(f, f.area(), &theme))
+        .expect("draw scrolled toc");
 
     // Click top border (row 0) should NOT jump to Heading 1
     let before = viewer.toc_selected;
@@ -318,7 +346,10 @@ fn test_markdown_scrolled_toc_mouse_click() {
         },
         ratatui::layout::Rect::new(0, 0, 100, 14),
     );
-    assert!(viewer.toc_selected > 0, "scrolled ToC click must respect scroll offset");
+    assert!(
+        viewer.toc_selected > 0,
+        "scrolled ToC click must respect scroll offset"
+    );
 }
 
 #[test]
@@ -366,7 +397,9 @@ fn test_scroll_clamping_never_overscrolls_past_bottom() {
 
     // CSV: 5 rows in 20-row viewport -> scroll_y must stay 0 even after Ctrl-d / ScrollDown
     let mut csv = CsvViewer::new("a,b\n1,2\n3,4\n5,6\n7,8\n9,10\n", false);
-    terminal.draw(|f| csv.render(f, f.area(), &theme)).expect("draw");
+    terminal
+        .draw(|f| csv.render(f, f.area(), &theme))
+        .expect("draw");
     for _ in 0..10 {
         let _ = csv.handle_key(ctrl('d'), &theme);
     }
@@ -374,7 +407,9 @@ fn test_scroll_clamping_never_overscrolls_past_bottom() {
 
     // Tree: 4 nodes in 20-row viewport -> scroll_y must stay 0
     let mut tree = TreeViewer::new(r#"{"a":1,"b":2,"c":3}"#, Format::Json);
-    terminal.draw(|f| tree.render(f, f.area(), &theme)).expect("draw");
+    terminal
+        .draw(|f| tree.render(f, f.area(), &theme))
+        .expect("draw");
     for _ in 0..10 {
         let _ = tree.handle_key(ctrl('d'), &theme);
     }
@@ -382,7 +417,9 @@ fn test_scroll_clamping_never_overscrolls_past_bottom() {
 
     // Text: 3 lines in 20-row viewport -> scroll_y must stay 0
     let mut tv = TextViewer::new("one\ntwo\nthree\n", "txt");
-    terminal.draw(|f| tv.render(f, f.area(), &theme)).expect("draw");
+    terminal
+        .draw(|f| tv.render(f, f.area(), &theme))
+        .expect("draw");
     for _ in 0..10 {
         let _ = tv.handle_key(ctrl('d'), &theme);
     }

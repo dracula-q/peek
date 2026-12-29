@@ -1,0 +1,3 @@
+PLAIN_PERF_MARKER
+plain text fixture for peek first-frame timing
+second line stays local

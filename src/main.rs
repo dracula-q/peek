@@ -1,4 +1,4 @@
-use std::io::{self, IsTerminal, Read, stdout};
+use std::io::{self, IsTerminal, stdout};
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
@@ -17,6 +17,7 @@ use ratatui_image::picker::Picker;
 use peek::app::{App, ExternalEditRequest};
 use peek::cli::{Cli, generate_completions};
 use peek::format::Format;
+use peek::host::{self, ClipboardPayload, StdinDecision};
 use peek::theme::ThemeName;
 use peek::viewers::DocumentTab;
 
@@ -37,65 +38,59 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    let mut config = peek::config::load();
     let format_override: Option<Format> = cli.format.map(Into::into);
-    let theme_name: ThemeName = cli.theme.into();
+    let theme_name: ThemeName = if Cli::theme_explicit() {
+        cli.theme.into()
+    } else {
+        config.theme
+    };
+    if cli.no_watch {
+        config.watch = false;
+    }
     let stdin_is_tty = io::stdin().is_terminal();
 
-    // Read piped stdin as raw bytes so both text AND piped images (`cat banner.png | peek`) work
-    let piped_stdin: Option<Vec<u8>> = if cli.files.is_empty() && !stdin_is_tty {
-        let mut buf = Vec::new();
-        io::stdin()
-            .read_to_end(&mut buf)
-            .context("Failed to read from stdin")?;
-        Some(buf)
-    } else {
-        None
-    };
-
-    if cli.files.is_empty() && piped_stdin.is_none() {
+    if cli.files.is_empty() && stdin_is_tty && !cli.wants_special_mode() {
         let mut cmd = Cli::command();
         cmd.print_help()?;
         println!();
         return Ok(());
     }
 
-    // Ensure terminal output goes to a real TTY (even when stdin is piped, crossterm's
-    // `use-dev-tty` feature reads interactive keyboard/mouse events directly from `/dev/tty`).
     if !io::stdout().is_terminal() {
         bail!("peek requires an interactive terminal on stdout");
     }
 
-    // Check if any file needs Kitty Graphics Protocol before querying stdio (keeps CSV/JSON/code instant)
+    if !stdin_is_tty {
+        host::prepare_piped_stdio().map_err(|e| anyhow::anyhow!(e))?;
+    }
+
     let mut needs_image_picker = false;
-    if let Some(bytes) = &piped_stdin {
+    if cli.clipboard {
+        needs_image_picker = true;
+    }
+    for path in &cli.files {
+        if !path.exists() {
+            bail!("File not found: {}", path.display());
+        }
         if format_override == Some(Format::Image)
             || format_override == Some(Format::Markdown)
-            || Format::is_image_bytes(bytes)
-        {
-            needs_image_picker = true;
-        } else if format_override.is_none()
-            && let Ok(s) = std::str::from_utf8(bytes)
-            && Format::detect(None, s) == Format::Markdown
-        {
-            needs_image_picker = true;
-        }
-    } else {
-        for path in &cli.files {
-            if !path.exists() {
-                bail!("File not found: {}", path.display());
-            }
-            if format_override == Some(Format::Image)
-                || format_override == Some(Format::Markdown)
-                || Format::is_image_path(path)
-                || path.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
+            || format_override == Some(Format::Svg)
+            || format_override == Some(Format::Video)
+            || format_override == Some(Format::Pdf)
+            || Format::is_image_path(path)
+            || peek::media::is_extended_media_path(path)
+            || path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|ext| {
                     matches!(
                         ext.to_ascii_lowercase().as_str(),
-                        "md" | "markdown" | "mdown" | "mkd" | "mdx"
+                        "md" | "markdown" | "mdown" | "mkd" | "mdx" | "pdf" | "svg"
                     )
                 })
-            {
-                needs_image_picker = true;
-            }
+        {
+            needs_image_picker = true;
         }
     }
 
@@ -107,33 +102,139 @@ fn main() -> Result<()> {
 
     let cwd = std::env::current_dir().ok();
     let mut tabs: Vec<DocumentTab> = Vec::new();
-    if let Some(bytes) = piped_stdin {
-        let tab = DocumentTab::from_stdin_bytes(
-            &bytes,
-            format_override,
-            cwd.as_deref(),
-            picker,
-            cli.full_width,
-        )?;
-        tabs.push(tab);
+
+    if let Some(paths) = &cli.diff {
+        if paths.len() != 2 {
+            bail!("--diff requires OLD and NEW");
+        }
+        tabs.push(DocumentTab::from_diff(
+            paths[0].clone(),
+            paths[1].clone(),
+            &config.limits,
+        ));
+    } else if cli.git {
+        let cwd = cwd.clone().unwrap_or_else(|| PathBuf::from("."));
+        tabs.push(DocumentTab::from_git(cwd));
+    } else if let Some(path) = &cli.blame {
+        if !path.exists() {
+            bail!("File not found: {}", path.display());
+        }
+        tabs.push(DocumentTab::from_blame(path.clone()));
+    } else if let Some(path) = &cli.history {
+        if !path.exists() {
+            bail!("File not found: {}", path.display());
+        }
+        tabs.push(DocumentTab::from_history(path.clone(), cli.commit.clone()));
+    } else if let Some(path) = &cli.follow {
+        if !path.exists() {
+            bail!("File not found: {}", path.display());
+        }
+        tabs.push(DocumentTab::from_follow_file(path.clone(), &config.limits));
+    } else if cli.log && cli.files.is_empty() && !stdin_is_tty {
+        match host::decide_piped_stdin(&config.limits).map_err(|e| anyhow::anyhow!(e))? {
+            StdinDecision::Snapshot(bytes) => {
+                tabs.push(DocumentTab::from_log_bytes(
+                    "<stdin>",
+                    &bytes,
+                    &config.limits,
+                ));
+            }
+            StdinDecision::Follow(pump) => {
+                tabs.push(DocumentTab::from_stdin_follow(pump, &config.limits));
+            }
+        }
+    } else if cli.clipboard {
+        match host::read_clipboard(&config.limits) {
+            Ok(ClipboardPayload::Image { bytes, .. }) => {
+                tabs.push(DocumentTab::from_stdin_bytes(
+                    &bytes,
+                    Some(Format::Image),
+                    cwd.as_deref(),
+                    picker.clone(),
+                    cli.full_width,
+                )?);
+                if let Some(tab) = tabs.last_mut() {
+                    tab.title = "<clipboard>".into();
+                }
+            }
+            Ok(ClipboardPayload::Text(text)) => {
+                let kind = host::classify_clipboard_text(&text);
+                let fmt = match kind {
+                    host::ClipboardKind::Json => Some(Format::Json),
+                    host::ClipboardKind::Markdown => Some(Format::Markdown),
+                    host::ClipboardKind::Code | host::ClipboardKind::Text => None,
+                    host::ClipboardKind::Image => Some(Format::Image),
+                };
+                let mut tab = DocumentTab::from_memory(
+                    "<clipboard>".into(),
+                    &text,
+                    fmt,
+                    cwd.as_deref(),
+                    picker.clone(),
+                    cli.full_width,
+                );
+                tab.title = "<clipboard>".into();
+                tabs.push(tab);
+            }
+            Err(err) => bail!("{err}"),
+        }
+    } else if cli.files.is_empty() && !stdin_is_tty {
+        match host::decide_piped_stdin(&config.limits).map_err(|e| anyhow::anyhow!(e))? {
+            StdinDecision::Snapshot(bytes) => {
+                if format_override == Some(Format::Image)
+                    || format_override == Some(Format::Markdown)
+                    || Format::is_image_bytes(&bytes)
+                {
+                    // picker already chosen conservatively below if needed
+                }
+                let tab = DocumentTab::from_stdin_bytes(
+                    &bytes,
+                    format_override,
+                    cwd.as_deref(),
+                    picker.clone(),
+                    cli.full_width,
+                )?;
+                tabs.push(tab);
+            }
+            StdinDecision::Follow(pump) => {
+                tabs.push(DocumentTab::from_stdin_follow(pump, &config.limits));
+            }
+        }
     } else {
         for path in &cli.files {
-            let tab = DocumentTab::from_file(
+            if cli.log && path.is_file() {
+                tabs.push(DocumentTab::from_log_file(path.clone(), &config.limits));
+                continue;
+            }
+            let tab = DocumentTab::from_file_with_limits(
                 path.clone(),
                 format_override,
                 picker.clone(),
                 cli.full_width,
+                &config.limits,
             )
             .with_context(|| format!("Failed to open {}", path.display()))?;
             tabs.push(tab);
         }
     }
 
-    run_tui(App::new(tabs, theme_name, !cli.no_watch))
+    if tabs.is_empty() {
+        bail!("nothing to open");
+    }
+
+    let watch = config.watch && !cli.no_watch;
+    let mut app = App::new(tabs, theme_name, watch);
+    app.configure(&config, picker, cli.full_width, true);
+    let role_cmds: Vec<_> = host::role_command_slices()
+        .into_iter()
+        .flatten()
+        .copied()
+        .collect();
+    app.set_extra_commands(role_cmds);
+    run_tui(app)
 }
 
 fn run_tui(mut app: App) -> Result<()> {
-    // Install panic hook that restores terminal cleanly before printing panic info
     let prev_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = disable_raw_mode();
@@ -141,7 +242,8 @@ fn run_tui(mut app: App) -> Result<()> {
         prev_hook(info);
     }));
 
-    enable_raw_mode().context("Failed to enable terminal raw mode (is /dev/tty available?)")?;
+    enable_raw_mode()
+        .context("Failed to enable terminal raw mode (need a TTY on stdin or stdout)")?;
     execute!(stdout(), EnterAlternateScreen, EnableMouseCapture)
         .context("Failed to enter alternate screen")?;
     let _guard = TerminalGuard;
@@ -179,17 +281,12 @@ fn run_tui(mut app: App) -> Result<()> {
         app.tick();
     }
 
+    app.persist_if_needed();
     Ok(())
 }
 
 fn find_in_path(bin: &str) -> bool {
-    let Some(paths) = std::env::var_os("PATH") else {
-        return false;
-    };
-    std::env::split_paths(&paths).any(|dir| {
-        let candidate = dir.join(bin);
-        candidate.is_file()
-    })
+    host::which(bin).is_some()
 }
 
 fn resolve_editor() -> Option<String> {
@@ -217,7 +314,6 @@ fn launch_external_editor(
         return Some("No $VISUAL/$EDITOR found (use Ctrl-e for inline editor)".to_string());
     };
 
-    // Suspend TUI cleanly
     let _ = disable_raw_mode();
     let _ = execute!(stdout(), LeaveAlternateScreen, DisableMouseCapture);
 
@@ -232,7 +328,6 @@ fn launch_external_editor(
 
     let mut cmd = Command::new(bin);
     cmd.args(extra_args);
-    // Jump directly to current line for editors that support +<line>
     if req.line > 1
         && matches!(
             base_name.as_str(),
@@ -245,7 +340,6 @@ fn launch_external_editor(
 
     let run_result = cmd.status();
 
-    // Always restore TUI cleanly before returning
     let _ = enable_raw_mode();
     let _ = execute!(stdout(), EnterAlternateScreen, EnableMouseCapture);
     let _ = terminal.clear();

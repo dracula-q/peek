@@ -30,6 +30,16 @@ impl ThemeName {
     pub fn is_light(self) -> bool {
         matches!(self, ThemeName::Light)
     }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "kitty" => Some(ThemeName::Kitty),
+            "catppuccin-mocha" | "catppuccin" => Some(ThemeName::CatppuccinMocha),
+            "tokyo-night" | "tokyo" => Some(ThemeName::TokyoNight),
+            "light" => Some(ThemeName::Light),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -133,42 +143,42 @@ impl Theme {
     pub fn catppuccin_mocha() -> Self {
         Self {
             name: ThemeName::CatppuccinMocha,
-            bg: Color::Rgb(30, 30, 46),           // Base
-            surface: Color::Rgb(49, 50, 68),      // Surface0
-            surface_alt: Color::Rgb(36, 39, 58),  // Mantle-ish
-            fg: Color::Rgb(205, 214, 244),        // Text
-            muted: Color::Rgb(147, 153, 178),     // Overlay2
-            border: Color::Rgb(88, 91, 112),      // Surface2
-            accent: Color::Rgb(137, 180, 250),    // Blue
+            bg: Color::Rgb(30, 30, 46),                  // Base
+            surface: Color::Rgb(49, 50, 68),             // Surface0
+            surface_alt: Color::Rgb(36, 39, 58),         // Mantle-ish
+            fg: Color::Rgb(205, 214, 244),               // Text
+            muted: Color::Rgb(147, 153, 178),            // Overlay2
+            border: Color::Rgb(88, 91, 112),             // Surface2
+            accent: Color::Rgb(137, 180, 250),           // Blue
             accent_secondary: Color::Rgb(203, 166, 247), // Mauve
-            selection_bg: Color::Rgb(69, 71, 90), // Surface1
+            selection_bg: Color::Rgb(69, 71, 90),        // Surface1
             selection_fg: Color::Rgb(205, 214, 244),
             search_bg: Color::Rgb(249, 226, 175), // Yellow
             search_fg: Color::Rgb(30, 30, 46),
             search_active_bg: Color::Rgb(250, 179, 135), // Peach
             search_active_fg: Color::Rgb(30, 30, 46),
-            success: Color::Rgb(166, 227, 161),   // Green
-            warning: Color::Rgb(249, 226, 175),   // Yellow
-            error: Color::Rgb(243, 139, 168),     // Red
-            info: Color::Rgb(137, 180, 250),      // Blue
-            tip: Color::Rgb(166, 227, 161),       // Green
-            important: Color::Rgb(203, 166, 247), // Mauve
-            h1: Color::Rgb(137, 220, 235),        // Sky
-            h2: Color::Rgb(137, 180, 250),        // Blue
-            h3: Color::Rgb(203, 166, 247),        // Mauve
-            h4: Color::Rgb(166, 227, 161),        // Green
-            h5: Color::Rgb(249, 226, 175),        // Yellow
-            h6: Color::Rgb(186, 194, 222),        // Subtext1
+            success: Color::Rgb(166, 227, 161),        // Green
+            warning: Color::Rgb(249, 226, 175),        // Yellow
+            error: Color::Rgb(243, 139, 168),          // Red
+            info: Color::Rgb(137, 180, 250),           // Blue
+            tip: Color::Rgb(166, 227, 161),            // Green
+            important: Color::Rgb(203, 166, 247),      // Mauve
+            h1: Color::Rgb(137, 220, 235),             // Sky
+            h2: Color::Rgb(137, 180, 250),             // Blue
+            h3: Color::Rgb(203, 166, 247),             // Mauve
+            h4: Color::Rgb(166, 227, 161),             // Green
+            h5: Color::Rgb(249, 226, 175),             // Yellow
+            h6: Color::Rgb(186, 194, 222),             // Subtext1
             inline_code_fg: Color::Rgb(250, 179, 135), // Peach
             inline_code_bg: Color::Rgb(49, 50, 68),
             code_block_bg: Color::Rgb(24, 24, 37), // Mantle
             quote_bar: Color::Rgb(148, 226, 213),  // Teal
             link: Color::Rgb(137, 180, 250),
-            key: Color::Rgb(137, 220, 235),        // Sky
-            string: Color::Rgb(166, 227, 161),     // Green
-            number: Color::Rgb(250, 179, 135),     // Peach
-            boolean: Color::Rgb(203, 166, 247),    // Mauve
-            null: Color::Rgb(127, 132, 156),       // Overlay1
+            key: Color::Rgb(137, 220, 235),     // Sky
+            string: Color::Rgb(166, 227, 161),  // Green
+            number: Color::Rgb(250, 179, 135),  // Peach
+            boolean: Color::Rgb(203, 166, 247), // Mauve
+            null: Color::Rgb(127, 132, 156),    // Overlay1
             tree_guide: Color::Rgb(88, 91, 112),
         }
     }

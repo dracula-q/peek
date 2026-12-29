@@ -2,6 +2,8 @@ pub mod filter;
 pub mod parser;
 pub mod stats;
 
+pub use crate::data;
+
 use std::cmp::Ordering;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
@@ -16,6 +18,8 @@ use crate::theme::Theme;
 use crate::viewers::ViewerAction;
 use crate::viewers::markdown::layout::truncate_display;
 
+use self::data::transform::SourceFormat;
+use self::data::viewers::TransformPanel;
 use self::filter::RowFilter;
 use self::parser::{CsvData, format_csv_row, is_null_like, parse_numeric};
 use self::stats::{ColumnStats, compute_column_stats, format_number};
@@ -61,6 +65,8 @@ pub struct CsvViewer {
     last_table_area: Rect,
     last_viewport_rows: usize,
     last_visible_cols: Vec<(usize, u16, u16)>, // (col_idx, x_start, width)
+    source: String,
+    transform: Option<TransformPanel>,
 }
 
 impl CsvViewer {
@@ -92,10 +98,14 @@ impl CsvViewer {
             last_table_area: Rect::default(),
             last_viewport_rows: 20,
             last_visible_cols: Vec::new(),
+            source: content.to_string(),
+            transform: None,
         }
     }
 
     pub fn reload(&mut self, content: &str) {
+        self.source = content.to_string();
+        self.transform = None;
         let has_header = self.data.has_header;
         self.data = CsvData::parse(content, self.force_tsv, has_header);
         self.headers = self.data.headers();
@@ -106,7 +116,7 @@ impl CsvViewer {
     }
 
     pub fn is_capturing_input(&self) -> bool {
-        self.input_mode != InputMode::Normal || self.inspect_cell
+        self.input_mode != InputMode::Normal || self.inspect_cell || self.transform.is_some()
     }
 
     pub fn visible_row_count(&self) -> usize {
@@ -244,9 +254,9 @@ impl CsvViewer {
         } else if let Some(&(last_col, _, _)) = self.last_visible_cols.last()
             && self.selected_col > last_col
         {
-            self.scroll_x = self.selected_col.saturating_sub(
-                self.last_visible_cols.len().saturating_sub(1),
-            );
+            self.scroll_x = self
+                .selected_col
+                .saturating_sub(self.last_visible_cols.len().saturating_sub(1));
         }
     }
 
@@ -279,6 +289,15 @@ impl CsvViewer {
     }
 
     pub fn handle_key(&mut self, key: KeyEvent, _theme: &Theme) -> ViewerAction {
+        if let Some(panel) = self.transform.as_mut() {
+            let action = panel.handle_key(key);
+            if TransformPanel::wants_close(&action) {
+                self.transform = None;
+                return ViewerAction::None;
+            }
+            return action;
+        }
+
         if self.inspect_cell {
             match key.code {
                 KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => {
@@ -442,6 +461,23 @@ impl CsvViewer {
             }
             (KeyCode::Char('i'), KeyModifiers::NONE) => {
                 self.show_stats = !self.show_stats;
+            }
+            (KeyCode::Char('t'), KeyModifiers::NONE) => {
+                let src = if self.force_tsv {
+                    SourceFormat::Tsv
+                } else {
+                    SourceFormat::Csv
+                };
+                self.transform = Some(TransformPanel::open(
+                    self.source.clone(),
+                    src,
+                    if self.force_tsv {
+                        "stdin.tsv".into()
+                    } else {
+                        "stdin.csv".into()
+                    },
+                    std::env::current_dir().ok(),
+                ));
             }
             (KeyCode::Enter, _) => {
                 if self.selected_cell_value().is_some() {
@@ -630,6 +666,10 @@ impl CsvViewer {
         if self.inspect_cell {
             self.render_cell_modal(frame, area, theme);
         }
+
+        if let Some(panel) = &self.transform {
+            panel.render(frame, area, theme);
+        }
     }
 
     fn render_table(&mut self, frame: &mut Frame, area: Rect, theme: &Theme) {
@@ -712,7 +752,10 @@ impl CsvViewer {
                     .add_modifier(Modifier::BOLD)
             };
             header_spans.push(Span::styled(format!(" {label}{}", " ".repeat(pad)), st));
-            header_spans.push(Span::styled("│", Style::default().fg(theme.border).bg(header_bg)));
+            header_spans.push(Span::styled(
+                "│",
+                Style::default().fg(theme.border).bg(header_bg),
+            ));
         }
         lines.push(Line::from(header_spans).style(Style::default().bg(header_bg)));
 
@@ -732,7 +775,10 @@ impl CsvViewer {
         let vh = self.last_viewport_rows;
         let rows = self.data.data_rows();
         let needle = self.search_query.to_lowercase();
-        let active_match = self.current_match.and_then(|i| self.search_matches.get(i)).copied();
+        let active_match = self
+            .current_match
+            .and_then(|i| self.search_matches.get(i))
+            .copied();
 
         if self.visible_rows.is_empty() {
             lines.push(Line::from(Span::styled(
@@ -755,7 +801,11 @@ impl CsvViewer {
                     Span::styled(
                         format!("{:>width$}", raw_idx + 1, width = idx_w.saturating_sub(1)),
                         Style::default()
-                            .fg(if is_sel_row { theme.accent } else { theme.muted })
+                            .fg(if is_sel_row {
+                                theme.accent
+                            } else {
+                                theme.muted
+                            })
                             .bg(row_bg),
                     ),
                     Span::styled(" │", Style::default().fg(theme.border).bg(row_bg)),
@@ -787,9 +837,7 @@ impl CsvViewer {
                             .bg(theme.search_active_bg)
                             .add_modifier(Modifier::BOLD)
                     } else if is_search_hit {
-                        Style::default()
-                            .fg(theme.search_fg)
-                            .bg(theme.search_bg)
+                        Style::default().fg(theme.search_fg).bg(theme.search_bg)
                     } else if is_null {
                         Style::default()
                             .fg(theme.null)
@@ -866,9 +914,24 @@ impl CsvViewer {
             lines.push(stat_kv("Min", &format_number(num.min), theme.number, theme));
             lines.push(stat_kv("Max", &format_number(num.max), theme.number, theme));
             lines.push(stat_kv("Sum", &format_number(num.sum), theme.number, theme));
-            lines.push(stat_kv("Mean", &format_number(num.mean), theme.number, theme));
-            lines.push(stat_kv("Median", &format_number(num.median), theme.number, theme));
-            lines.push(stat_kv("Std Dev", &format_number(num.std_dev), theme.muted, theme));
+            lines.push(stat_kv(
+                "Mean",
+                &format_number(num.mean),
+                theme.number,
+                theme,
+            ));
+            lines.push(stat_kv(
+                "Median",
+                &format_number(num.median),
+                theme.number,
+                theme,
+            ));
+            lines.push(stat_kv(
+                "Std Dev",
+                &format_number(num.std_dev),
+                theme.muted,
+                theme,
+            ));
 
             lines.push(Line::default());
             lines.push(Line::from(vec![
@@ -917,14 +980,15 @@ impl CsvViewer {
                 let pct = (*count * 100) / st.non_empty.max(1);
                 let len = ((*count * bar_max) as f64 / max_c as f64).round() as usize;
                 let bar = "▓".repeat(len.max(1));
+                lines.push(Line::from(vec![Span::styled(
+                    truncate_display(val, w.saturating_sub(8)),
+                    Style::default().fg(theme.fg).bg(theme.bg),
+                )]));
                 lines.push(Line::from(vec![
                     Span::styled(
-                        truncate_display(val, w.saturating_sub(8)),
-                        Style::default().fg(theme.fg).bg(theme.bg),
+                        format!(" {bar}"),
+                        Style::default().fg(theme.string).bg(theme.bg),
                     ),
-                ]));
-                lines.push(Line::from(vec![
-                    Span::styled(format!(" {bar}"), Style::default().fg(theme.string).bg(theme.bg)),
                     Span::styled(
                         format!(" {count} ({pct}%)"),
                         Style::default().fg(theme.muted).bg(theme.bg),
@@ -1085,9 +1149,16 @@ impl CsvViewer {
         let total = self.data.data_rows().len();
         let shown = self.visible_rows.len();
         let mut s = if shown == total {
-            format!("{total} rows × {} cols ({})", self.data.num_cols, self.data.delimiter_label())
+            format!(
+                "{total} rows × {} cols ({})",
+                self.data.num_cols,
+                self.data.delimiter_label()
+            )
         } else {
-            format!("Showing {shown} / {total} rows × {} cols", self.data.num_cols)
+            format!(
+                "Showing {shown} / {total} rows × {} cols",
+                self.data.num_cols
+            )
         };
         if let Some((col, dir)) = self.sort_state
             && let Some(h) = self.headers.get(col)
@@ -1135,6 +1206,10 @@ impl CsvViewer {
             ("H", "Toggle first row as header"),
             ("Enter", "Inspect full wrapped cell (auto-formats JSON)"),
             ("y / Y / J", "Copy cell / row as CSV / row as JSON"),
+            (
+                "t",
+                "Transform CSV to JSON/YAML/TSV with preview, copy, save-as",
+            ),
         ]
     }
 }

@@ -1,6 +1,12 @@
+use std::ops::Range;
+
 use pulldown_cmark::{
     Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd,
 };
+
+use super::frontmatter::{Frontmatter, split_frontmatter};
+use super::links::slugify_heading;
+use super::safety::{MAX_DIAGRAMS, MAX_IMAGES, truncate_markdown};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TableAlign {
@@ -67,7 +73,10 @@ impl CalloutKind {
                 && trimmed.is_char_boundary(tag.len())
                 && trimmed[..tag.len()].eq_ignore_ascii_case(tag)
             {
-                return Some((kind, trimmed[tag.len()..].trim_start_matches([' ', '\t', '\n'])));
+                return Some((
+                    kind,
+                    trimmed[tag.len()..].trim_start_matches([' ', '\t', '\n']),
+                ));
             }
         }
         None
@@ -81,6 +90,8 @@ pub struct InlineStyle {
     pub strikethrough: bool,
     pub code: bool,
     pub link_url: Option<String>,
+    pub footnote: Option<String>,
+    pub math: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,6 +111,7 @@ pub enum ListMarker {
 pub struct TocItem {
     pub level: u8,
     pub text: String,
+    pub slug: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,6 +125,31 @@ pub struct ImageRef {
 pub struct CodeBlockData {
     pub lang: String,
     pub code: String,
+    pub diagram_idx: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiagramKind {
+    Mermaid,
+    Latex,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiagramRef {
+    pub kind: DiagramKind,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FootnoteDef {
+    pub label: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskMark {
+    pub checked: bool,
+    pub range: Range<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,6 +166,7 @@ pub enum MdBlock {
         depth: usize,
         marker: ListMarker,
         spans: Vec<InlineSpan>,
+        task_idx: Option<usize>,
     },
     BlockQuote {
         callout: Option<CalloutKind>,
@@ -145,6 +183,9 @@ pub enum MdBlock {
     Image {
         image_idx: usize,
     },
+    DisplayMath {
+        diagram_idx: usize,
+    },
     Rule,
 }
 
@@ -154,6 +195,12 @@ pub struct ParsedMarkdown {
     pub toc: Vec<TocItem>,
     pub images: Vec<ImageRef>,
     pub code_blocks: Vec<CodeBlockData>,
+    pub diagrams: Vec<DiagramRef>,
+    pub footnotes: Vec<FootnoteDef>,
+    pub tasks: Vec<TaskMark>,
+    pub frontmatter: Option<Frontmatter>,
+    pub source: String,
+    pub body_offset: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -171,65 +218,127 @@ struct TableBuilder {
     in_cell: bool,
 }
 
-pub fn parse_markdown(input: &str) -> ParsedMarkdown {
+fn markdown_options() -> Options {
     let mut opts = Options::empty();
     opts.insert(Options::ENABLE_TABLES);
     opts.insert(Options::ENABLE_FOOTNOTES);
     opts.insert(Options::ENABLE_STRIKETHROUGH);
     opts.insert(Options::ENABLE_TASKLISTS);
     opts.insert(Options::ENABLE_GFM);
+    opts.insert(Options::ENABLE_HEADING_ATTRIBUTES);
+    opts.insert(Options::ENABLE_MATH);
+    opts
+}
 
-    let parser = Parser::new_ext(input, opts);
+fn heading_level(level: HeadingLevel) -> u8 {
+    match level {
+        HeadingLevel::H1 => 1,
+        HeadingLevel::H2 => 2,
+        HeadingLevel::H3 => 3,
+        HeadingLevel::H4 => 4,
+        HeadingLevel::H5 => 5,
+        HeadingLevel::H6 => 6,
+    }
+}
+
+fn unique_slug(base: &str, used: &mut Vec<String>) -> String {
+    let slug = if base.is_empty() {
+        "section".to_string()
+    } else {
+        base.to_string()
+    };
+    if !used.iter().any(|s| s == &slug) {
+        used.push(slug.clone());
+        return slug;
+    }
+    let mut n = 1usize;
+    loop {
+        let candidate = format!("{base}-{n}");
+        if !used.iter().any(|s| s == &candidate) {
+            used.push(candidate.clone());
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+fn is_mermaid_lang(lang: &str) -> bool {
+    let token = lang
+        .split(|c: char| c.is_whitespace() || c == ',' || c == '{')
+        .next()
+        .unwrap_or("")
+        .trim();
+    token.eq_ignore_ascii_case("mermaid")
+}
+
+fn is_latex_lang(lang: &str) -> bool {
+    let token = lang
+        .split(|c: char| c.is_whitespace() || c == ',' || c == '{')
+        .next()
+        .unwrap_or("")
+        .trim();
+    matches!(
+        token.to_ascii_lowercase().as_str(),
+        "math" | "latex" | "tex" | "katex"
+    )
+}
+
+pub fn parse_markdown(input: &str) -> ParsedMarkdown {
+    let input = truncate_markdown(input);
+    let (frontmatter, body, body_offset) = split_frontmatter(input);
+    let opts = markdown_options();
+    let parser = Parser::new_ext(body, opts).into_offset_iter();
 
     let mut blocks: Vec<MdBlock> = Vec::new();
     let mut toc: Vec<TocItem> = Vec::new();
     let mut images: Vec<ImageRef> = Vec::new();
     let mut code_blocks: Vec<CodeBlockData> = Vec::new();
+    let mut diagrams: Vec<DiagramRef> = Vec::new();
+    let mut footnotes: Vec<FootnoteDef> = Vec::new();
+    let mut tasks: Vec<TaskMark> = Vec::new();
+    let mut used_slugs: Vec<String> = Vec::new();
 
     let mut style = InlineStyle::default();
     let mut spans_buf: Vec<InlineSpan> = Vec::new();
 
     let mut in_heading: Option<u8> = None;
+    let mut heading_id: Option<String> = None;
     let mut in_code_block: Option<(String, String)> = None;
     let mut blockquote_depth: usize = 0;
     let mut bq_callout: Option<CalloutKind> = None;
     let mut bq_paragraphs: Vec<Vec<InlineSpan>> = Vec::new();
     let mut list_stack: Vec<ListState> = Vec::new();
-    let mut pending_list_item: Option<(usize, ListMarker)> = None;
+    let mut pending_list_item: Option<(usize, ListMarker, Option<usize>)> = None;
     let mut in_image: Option<(String, String, String)> = None; // (url, title, alt_buf)
     let mut table: Option<TableBuilder> = None;
+    let mut in_footnote: Option<(String, String)> = None;
 
-    let flush_list_item = |pending: &mut Option<(usize, ListMarker)>,
+    let flush_list_item = |pending: &mut Option<(usize, ListMarker, Option<usize>)>,
                            spans: &mut Vec<InlineSpan>,
                            blocks: &mut Vec<MdBlock>| {
-        if let Some((depth, marker)) = pending.take()
+        if let Some((depth, marker, task_idx)) = pending.take()
             && !spans.is_empty()
         {
             blocks.push(MdBlock::ListItem {
                 depth,
                 marker,
                 spans: std::mem::take(spans),
+                task_idx,
             });
         }
     };
 
-    for event in parser {
+    for (event, range) in parser {
         match event {
             Event::Start(tag) => match tag {
-                Tag::Heading { level, .. } => {
-                    let lvl = match level {
-                        HeadingLevel::H1 => 1,
-                        HeadingLevel::H2 => 2,
-                        HeadingLevel::H3 => 3,
-                        HeadingLevel::H4 => 4,
-                        HeadingLevel::H5 => 5,
-                        HeadingLevel::H6 => 6,
-                    };
+                Tag::Heading { level, id, .. } => {
+                    let lvl = heading_level(level);
                     in_heading = Some(lvl);
+                    heading_id = id.map(|s| s.to_string());
                     spans_buf.clear();
                 }
                 Tag::Paragraph => {
-                    if pending_list_item.is_none() && table.is_none() {
+                    if pending_list_item.is_none() && table.is_none() && in_footnote.is_none() {
                         spans_buf.clear();
                     }
                 }
@@ -272,7 +381,7 @@ pub fn parse_markdown(input: &str) -> ParsedMarkdown {
                         _ => ListMarker::Bullet,
                     };
                     spans_buf.clear();
-                    pending_list_item = Some((depth, marker));
+                    pending_list_item = Some((depth, marker, None));
                 }
                 Tag::Table(aligns) => {
                     table = Some(TableBuilder {
@@ -310,7 +419,11 @@ pub fn parse_markdown(input: &str) -> ParsedMarkdown {
                     dest_url, title, ..
                 } => {
                     // Flush any text before the image in the same paragraph (outside tables/headings)
-                    if !spans_buf.is_empty() && table.is_none() && in_heading.is_none() {
+                    if !spans_buf.is_empty()
+                        && table.is_none()
+                        && in_heading.is_none()
+                        && in_footnote.is_none()
+                    {
                         if blockquote_depth > 0 {
                             bq_paragraphs.push(std::mem::take(&mut spans_buf));
                         } else if pending_list_item.is_some() {
@@ -323,6 +436,11 @@ pub fn parse_markdown(input: &str) -> ParsedMarkdown {
                     }
                     in_image = Some((dest_url.to_string(), title.to_string(), String::new()));
                 }
+                Tag::FootnoteDefinition(label) => {
+                    flush_list_item(&mut pending_list_item, &mut spans_buf, &mut blocks);
+                    in_footnote = Some((label.to_string(), String::new()));
+                    spans_buf.clear();
+                }
                 _ => {}
             },
             Event::End(tag_end) => match tag_end {
@@ -330,11 +448,14 @@ pub fn parse_markdown(input: &str) -> ParsedMarkdown {
                     if let Some(level) = in_heading.take() {
                         let spans = std::mem::take(&mut spans_buf);
                         let plain: String = spans.iter().map(|s| s.text.as_str()).collect();
+                        let text = plain.trim().to_string();
+                        let base = heading_id
+                            .take()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| slugify_heading(&text));
+                        let slug = unique_slug(&base, &mut used_slugs);
                         let toc_idx = toc.len();
-                        toc.push(TocItem {
-                            level,
-                            text: plain.trim().to_string(),
-                        });
+                        toc.push(TocItem { level, text, slug });
                         blocks.push(MdBlock::Heading {
                             level,
                             spans,
@@ -343,7 +464,18 @@ pub fn parse_markdown(input: &str) -> ParsedMarkdown {
                     }
                 }
                 TagEnd::Paragraph => {
-                    if blockquote_depth > 0 {
+                    if in_footnote.is_some() {
+                        if !spans_buf.is_empty() {
+                            let text: String = spans_buf.iter().map(|s| s.text.as_str()).collect();
+                            if let Some((_, buf)) = in_footnote.as_mut() {
+                                if !buf.is_empty() {
+                                    buf.push('\n');
+                                }
+                                buf.push_str(text.trim());
+                            }
+                            spans_buf.clear();
+                        }
+                    } else if blockquote_depth > 0 {
                         if !spans_buf.is_empty() {
                             bq_paragraphs.push(std::mem::take(&mut spans_buf));
                         }
@@ -396,8 +528,31 @@ pub fn parse_markdown(input: &str) -> ParsedMarkdown {
                         if code.ends_with('\n') {
                             code.pop();
                         }
+                        let diagram_idx = if diagrams.len() >= MAX_DIAGRAMS {
+                            None
+                        } else if is_mermaid_lang(&lang) {
+                            let idx = diagrams.len();
+                            diagrams.push(DiagramRef {
+                                kind: DiagramKind::Mermaid,
+                                source: code.clone(),
+                            });
+                            Some(idx)
+                        } else if is_latex_lang(&lang) {
+                            let idx = diagrams.len();
+                            diagrams.push(DiagramRef {
+                                kind: DiagramKind::Latex,
+                                source: code.clone(),
+                            });
+                            Some(idx)
+                        } else {
+                            None
+                        };
                         let block_idx = code_blocks.len();
-                        code_blocks.push(CodeBlockData { lang, code });
+                        code_blocks.push(CodeBlockData {
+                            lang,
+                            code,
+                            diagram_idx,
+                        });
                         blocks.push(MdBlock::CodeBlock { block_idx });
                     }
                 }
@@ -456,11 +611,43 @@ pub fn parse_markdown(input: &str) -> ParsedMarkdown {
                                 text: format!("[{label}]"),
                                 style: style.clone(),
                             });
+                        } else if in_footnote.is_some() {
+                            if let Some((_, buf)) = in_footnote.as_mut() {
+                                if !buf.is_empty() {
+                                    buf.push(' ');
+                                }
+                                buf.push_str(&alt);
+                            }
                         } else {
-                            let image_idx = images.len();
-                            images.push(ImageRef { alt, url, title });
-                            blocks.push(MdBlock::Image { image_idx });
+                            if images.len() < MAX_IMAGES {
+                                let image_idx = images.len();
+                                images.push(ImageRef { alt, url, title });
+                                blocks.push(MdBlock::Image { image_idx });
+                            } else {
+                                blocks.push(MdBlock::Paragraph {
+                                    spans: vec![InlineSpan {
+                                        text: format!(
+                                            "[{}]",
+                                            if alt.is_empty() { url } else { alt }
+                                        ),
+                                        style: style.clone(),
+                                    }],
+                                });
+                            }
                         }
+                    }
+                }
+                TagEnd::FootnoteDefinition => {
+                    if let Some((label, mut text)) = in_footnote.take() {
+                        if !spans_buf.is_empty() {
+                            let extra: String = spans_buf.iter().map(|s| s.text.as_str()).collect();
+                            if !text.is_empty() {
+                                text.push('\n');
+                            }
+                            text.push_str(extra.trim());
+                            spans_buf.clear();
+                        }
+                        footnotes.push(FootnoteDef { label, text });
                     }
                 }
                 _ => {}
@@ -470,6 +657,8 @@ pub fn parse_markdown(input: &str) -> ParsedMarkdown {
                     code.push_str(&text);
                 } else if let Some((_, _, ref mut alt)) = in_image {
                     alt.push_str(&text);
+                } else if let Some((_, ref mut buf)) = in_footnote {
+                    buf.push_str(&text);
                 } else {
                     let span = InlineSpan {
                         text: text.to_string(),
@@ -487,6 +676,8 @@ pub fn parse_markdown(input: &str) -> ParsedMarkdown {
             Event::Code(code) => {
                 if let Some((_, _, ref mut alt)) = in_image {
                     alt.push_str(&code);
+                } else if let Some((_, ref mut buf)) = in_footnote {
+                    buf.push_str(&code);
                 } else {
                     let mut code_style = style.clone();
                     code_style.code = true;
@@ -503,21 +694,69 @@ pub fn parse_markdown(input: &str) -> ParsedMarkdown {
                     }
                 }
             }
-            Event::SoftBreak => {
-                let target = if let Some(t) = table.as_mut()
+            Event::InlineMath(tex) => {
+                let mut math_style = style.clone();
+                math_style.math = true;
+                math_style.code = true;
+                let span = InlineSpan {
+                    text: tex.to_string(),
+                    style: math_style,
+                };
+                if let Some((_, ref mut buf)) = in_footnote {
+                    buf.push_str(&tex);
+                } else if let Some(t) = table.as_mut()
                     && t.in_cell
                 {
-                    &mut t.current_cell
+                    t.current_cell.push(span);
                 } else {
-                    &mut spans_buf
-                };
-                target.push(InlineSpan {
-                    text: " ".to_string(),
-                    style: style.clone(),
-                });
+                    spans_buf.push(span);
+                }
+            }
+            Event::DisplayMath(tex) => {
+                flush_list_item(&mut pending_list_item, &mut spans_buf, &mut blocks);
+                if diagrams.len() < MAX_DIAGRAMS {
+                    let idx = diagrams.len();
+                    diagrams.push(DiagramRef {
+                        kind: DiagramKind::Latex,
+                        source: tex.to_string(),
+                    });
+                    blocks.push(MdBlock::DisplayMath { diagram_idx: idx });
+                } else {
+                    blocks.push(MdBlock::Paragraph {
+                        spans: vec![InlineSpan {
+                            text: tex.to_string(),
+                            style: InlineStyle {
+                                math: true,
+                                code: true,
+                                ..InlineStyle::default()
+                            },
+                        }],
+                    });
+                }
+            }
+            Event::SoftBreak => {
+                if let Some((_, ref mut buf)) = in_footnote {
+                    buf.push(' ');
+                } else {
+                    let target = if let Some(t) = table.as_mut()
+                        && t.in_cell
+                    {
+                        &mut t.current_cell
+                    } else {
+                        &mut spans_buf
+                    };
+                    target.push(InlineSpan {
+                        text: " ".to_string(),
+                        style: style.clone(),
+                    });
+                }
             }
             Event::HardBreak => {
-                if blockquote_depth > 0 {
+                if in_footnote.is_some() {
+                    if let Some((_, buf)) = in_footnote.as_mut() {
+                        buf.push('\n');
+                    }
+                } else if blockquote_depth > 0 {
                     if !spans_buf.is_empty() {
                         bq_paragraphs.push(std::mem::take(&mut spans_buf));
                     }
@@ -533,8 +772,34 @@ pub fn parse_markdown(input: &str) -> ParsedMarkdown {
                 blocks.push(MdBlock::Rule);
             }
             Event::TaskListMarker(checked) => {
-                if let Some((_, ref mut marker)) = pending_list_item {
+                let abs = Range {
+                    start: range.start + body_offset,
+                    end: range.end + body_offset,
+                };
+                let task_idx = tasks.len();
+                tasks.push(TaskMark {
+                    checked,
+                    range: abs,
+                });
+                if let Some((_, marker, idx)) = pending_list_item.as_mut() {
                     *marker = ListMarker::Task(checked);
+                    *idx = Some(task_idx);
+                }
+            }
+            Event::FootnoteReference(label) => {
+                let marker = format!("[^{label}]");
+                let mut fn_style = style.clone();
+                fn_style.footnote = Some(label.to_string());
+                let span = InlineSpan {
+                    text: marker,
+                    style: fn_style,
+                };
+                if let Some(t) = table.as_mut()
+                    && t.in_cell
+                {
+                    t.current_cell.push(span);
+                } else if in_footnote.is_none() {
+                    spans_buf.push(span);
                 }
             }
             _ => {}
@@ -548,5 +813,11 @@ pub fn parse_markdown(input: &str) -> ParsedMarkdown {
         toc,
         images,
         code_blocks,
+        diagrams,
+        footnotes,
+        tasks,
+        frontmatter,
+        source: input.to_string(),
+        body_offset,
     }
 }

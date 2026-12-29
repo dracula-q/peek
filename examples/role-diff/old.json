@@ -1,0 +1,9 @@
+{
+  "name": "peek",
+  "version": 1,
+  "flags": {
+    "watch": true,
+    "theme": "kitty"
+  },
+  "tags": ["tui", "rust"]
+}

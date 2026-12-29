@@ -69,7 +69,8 @@ impl RowFilter {
         // `/regex/` syntax
         if q.len() >= 2 && q.starts_with('/') && q.ends_with('/') {
             let pat = &q[1..q.len() - 1];
-            let re = Regex::new(&format!("(?i){pat}")).map_err(|e| format!("Invalid regex: {e}"))?;
+            let re =
+                Regex::new(&format!("(?i){pat}")).map_err(|e| format!("Invalid regex: {e}"))?;
             return Ok(RowFilter::Regex(re));
         }
 
@@ -118,9 +119,9 @@ impl RowFilter {
     pub fn matches(&self, row: &[String]) -> bool {
         match self {
             RowFilter::All => true,
-            RowFilter::Substring(needle) => row
-                .iter()
-                .any(|cell| cell.to_lowercase().contains(needle)),
+            RowFilter::Substring(needle) => {
+                row.iter().any(|cell| cell.to_lowercase().contains(needle))
+            }
             RowFilter::Regex(re) => row.iter().any(|cell| re.is_match(cell)),
             RowFilter::ColumnExpr {
                 col_idx,
@@ -145,14 +146,18 @@ impl RowFilter {
                             !val.eq_ignore_ascii_case(rhs_raw)
                         }
                     }
-                    CompareOp::Gt => compare_ordered(val, rhs_raw, *rhs_num)
-                        .is_some_and(|ord| ord.is_gt()),
-                    CompareOp::Ge => compare_ordered(val, rhs_raw, *rhs_num)
-                        .is_some_and(|ord| ord.is_ge()),
-                    CompareOp::Lt => compare_ordered(val, rhs_raw, *rhs_num)
-                        .is_some_and(|ord| ord.is_lt()),
-                    CompareOp::Le => compare_ordered(val, rhs_raw, *rhs_num)
-                        .is_some_and(|ord| ord.is_le()),
+                    CompareOp::Gt => {
+                        compare_ordered(val, rhs_raw, *rhs_num).is_some_and(|ord| ord.is_gt())
+                    }
+                    CompareOp::Ge => {
+                        compare_ordered(val, rhs_raw, *rhs_num).is_some_and(|ord| ord.is_ge())
+                    }
+                    CompareOp::Lt => {
+                        compare_ordered(val, rhs_raw, *rhs_num).is_some_and(|ord| ord.is_lt())
+                    }
+                    CompareOp::Le => {
+                        compare_ordered(val, rhs_raw, *rhs_num).is_some_and(|ord| ord.is_le())
+                    }
                     CompareOp::Contains => {
                         if let Some(re) = rhs_regex {
                             re.is_match(val)

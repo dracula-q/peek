@@ -197,7 +197,11 @@ pub fn highlight_code(
                         clean.to_string()
                     };
                     let mut style = Style::default()
-                        .fg(Color::Rgb(st.foreground.r, st.foreground.g, st.foreground.b))
+                        .fg(Color::Rgb(
+                            st.foreground.r,
+                            st.foreground.g,
+                            st.foreground.b,
+                        ))
                         .bg(bg_override);
                     if st.font_style.contains(FontStyle::BOLD) {
                         style = style.add_modifier(Modifier::BOLD);

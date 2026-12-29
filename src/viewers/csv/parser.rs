@@ -67,7 +67,9 @@ impl CsvData {
         {
             return first.clone();
         }
-        (0..self.num_cols).map(|i| format!("col_{}", i + 1)).collect()
+        (0..self.num_cols)
+            .map(|i| format!("col_{}", i + 1))
+            .collect()
     }
 
     pub fn data_rows(&self) -> &[Vec<String>] {
@@ -107,10 +109,7 @@ pub fn detect_delimiter(content: &str) -> u8 {
     let mut best_score = 0i64;
 
     for &cand in &candidates {
-        let counts: Vec<usize> = lines
-            .iter()
-            .map(|l| count_unquoted_byte(l, cand))
-            .collect();
+        let counts: Vec<usize> = lines.iter().map(|l| count_unquoted_byte(l, cand)).collect();
         let total: usize = counts.iter().sum();
         if total == 0 {
             continue;
